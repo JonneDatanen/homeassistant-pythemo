@@ -2,6 +2,7 @@
 
 import logging
 
+import httpx
 from pythemo.client import ThemoAuthenticationError, ThemoClient, ThemoConnectionError
 import voluptuous as vol
 
@@ -10,7 +11,6 @@ from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers.httpx_client import get_async_client
 
 from . import DOMAIN
 
@@ -33,12 +33,14 @@ class ThemoConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Handle the initial step."""
         errors = {}
         if user_input is not None:
+            # Dedicated client, created off the event loop (see __init__.py).
+            http_client = await self.hass.async_add_executor_job(httpx.AsyncClient)
             try:
                 # Attempt to authenticate with the provided credentials
                 themo_client = ThemoClient(
                     user_input[CONF_USERNAME],
                     user_input[CONF_PASSWORD],
-                    client=get_async_client(self.hass),
+                    client=http_client,
                 )
 
                 await themo_client.authenticate()
@@ -53,6 +55,8 @@ class ThemoConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             except Exception as e:  # noqa: BLE001
                 _LOGGER.error("An unknown error occurred: %s", e)
                 errors = {"base": "unknown"}
+            finally:
+                await http_client.aclose()
 
         return self.async_show_form(
             step_id="user", data_schema=DATA_SCHEMA_USER, errors=errors
