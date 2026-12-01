@@ -71,8 +71,10 @@ class ThemoPowerSensor(CoordinatorEntity, SensorEntity):
         self._attr_device_info = device_info
 
     @property
-    def state(self) -> float:
-        """Return the state of the sensor."""
+    def state(self) -> float | None:
+        """Return the state of the sensor, or None while the device omits data."""
+        if self._device.load_state is None or self._device.max_power is None:
+            return None
         return self._device.load_state * self._device.max_power * 1e3
 
 

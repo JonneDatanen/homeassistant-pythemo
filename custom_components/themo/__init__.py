@@ -8,12 +8,17 @@ import logging
 
 import httpx
 import pythemo
-from pythemo.client import ThemoClient
+from pythemo.client import (
+    ThemoAuthenticationError,
+    ThemoClient,
+    ThemoConnectionError,
+)
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 _LOGGER = logging.getLogger(__name__)
 DOMAIN = "themo"
@@ -39,16 +44,40 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         password,
         client=http_client,
     )
-    await themo_client.authenticate()
-    devices = await themo_client.get_all_devices()
+    try:
+        await themo_client.authenticate()
+        devices = await themo_client.get_all_devices()
+    except ThemoAuthenticationError as err:
+        # Let Home Assistant start the reauthentication flow instead of
+        # failing the setup with an unrecoverable error.
+        await http_client.aclose()
+        raise ConfigEntryAuthFailed(
+            "Themo rejected the stored credentials"
+        ) from err
+    except (ThemoConnectionError, httpx.TimeoutException) as err:
+        # A temporary API outage: HA retries the setup with backoff.
+        await http_client.aclose()
+        raise ConfigEntryNotReady("Themo API is unreachable") from err
+    except Exception:
+        await http_client.aclose()
+        raise
 
     async def async_update_data() -> list:
-        """Fetch data from API endpoint."""
+        """Update every device, isolating a single device's failure."""
+        failed: list[str] = []
         for device in devices:
             try:
                 await device.update_state()
-            except httpx.ConnectTimeout:
-                _LOGGER.warning("Timeout while updating device state: %s", device.name)
+            except (ThemoConnectionError, httpx.TimeoutException) as err:
+                failed.append(device.name)
+                _LOGGER.warning("Could not update %s: %s", device.name, err)
+            except Exception:  # noqa: BLE001
+                failed.append(device.name)
+                _LOGGER.exception("Unexpected error while updating %s", device.name)
+        if failed and len(failed) == len(devices):
+            raise UpdateFailed(
+                f"Could not update any Themo device: {', '.join(failed)}"
+            )
         return devices
 
     coordinator = DataUpdateCoordinator(

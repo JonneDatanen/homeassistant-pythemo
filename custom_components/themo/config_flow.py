@@ -8,7 +8,6 @@ import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
-from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import config_validation as cv
 
@@ -62,20 +61,51 @@ class ThemoConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             step_id="user", data_schema=DATA_SCHEMA_USER, errors=errors
         )
 
-    @staticmethod
-    @callback
-    def async_get_options_flow(config_entry):
-        """Get the options flow handler for this config entry."""
-        return ThemoOptionsFlowHandler(config_entry)
+    async def async_step_reauth(self, entry_data: dict) -> FlowResult:
+        """Start reauthentication after the setup raised ConfigEntryAuthFailed."""
+        return await self.async_step_reauth_confirm()
 
+    async def async_step_reauth_confirm(self, user_input=None) -> FlowResult:
+        """Ask for new credentials and validate them before saving them."""
+        entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
+        if entry is None:
+            return self.async_abort(reason="entry_not_found")
 
-class ThemoOptionsFlowHandler(config_entries.OptionsFlow):
-    """Handle Themo options."""
+        errors = {}
+        if user_input is not None:
+            # Dedicated client, created off the event loop (see __init__.py).
+            http_client = await self.hass.async_add_executor_job(httpx.AsyncClient)
+            try:
+                themo_client = ThemoClient(
+                    user_input[CONF_USERNAME],
+                    user_input[CONF_PASSWORD],
+                    client=http_client,
+                )
+                await themo_client.authenticate()
+            except ThemoAuthenticationError:
+                errors = {"base": "invalid_auth"}
+            except ThemoConnectionError:
+                errors = {"base": "cannot_connect"}
+            except Exception:  # noqa: BLE001
+                _LOGGER.exception("Unexpected error during Themo reauthentication")
+                errors = {"base": "unknown"}
+            else:
+                self.hass.config_entries.async_update_entry(entry, data=user_input)
+                await self.hass.config_entries.async_reload(entry.entry_id)
+                return self.async_abort(reason="reauth_successful")
+            finally:
+                await http_client.aclose()
 
-    def __init__(self, config_entry) -> None:
-        """Initialize the options flow handler."""
-        self.config_entry = config_entry
-
-    async def async_step_init(self, user_input=None):
-        """Manage the options."""
-        return self.async_show_form(step_id="init", data_schema=DATA_SCHEMA_USER)
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_USERNAME, default=entry.data.get(CONF_USERNAME)
+                    ): cv.string,
+                    vol.Required(CONF_PASSWORD): cv.string,
+                }
+            ),
+            description_placeholders={"name": entry.title},
+            errors=errors,
+        )
