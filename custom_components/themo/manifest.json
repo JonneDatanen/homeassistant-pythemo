@@ -9,7 +9,7 @@
     "iot_class": "cloud_polling",
     "issue_tracker": "https://github.com/JonneDatanen/homeassistant-pythemo/issues",
     "requirements": [
-        "pythemo==0.3.2"
+        "pythemo==0.3.3"
     ],
-    "version": "0.4.1-beta.3"
+    "version": "0.5.0"
 }
